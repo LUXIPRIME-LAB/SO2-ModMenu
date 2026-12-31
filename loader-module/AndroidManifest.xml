@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ravecheat.loader">
+    package="com.so2.loader">
     <application android:label="RaveCheat Loader">
         <meta-data android:name="xposedmodule" android:value="true"/>
         <meta-data android:name="xposeddescription" android:value="RaveCheat loader"/>
