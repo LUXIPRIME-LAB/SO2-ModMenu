@@ -1,0 +1,27 @@
+name: Build RaveCheat
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK
+        run: sdkmanager "ndk;27.2.12479018"
+      - name: Build .so
+        run: |
+          export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018
+          $ANDROID_NDK_HOME/ndk-build -C jni
+      - name: SHA-256 checksum
+        run: sha256sum jni/libs/arm64-v8a/libravecheat.so > libravecheat.sha256
+      - name: Upload .so
+        uses: actions/upload-artifact@v4
+        with:
+          name: libravecheat
+          path: jni/libs/arm64-v8a/libravecheat.so
+      - name: Upload checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: libravecheat-sha256
+          path: libravecheat.sha256
