@@ -1,393 +1,432 @@
-// ravecheat.cpp - Standoff2 1.2.0 no-root internal + SHA-256
 #include <jni.h>
 #include <android/log.h>
+#include <android/native_window.h>
 #include <EGL/egl.h>
-#include <GLES2/gl2.h>
-#include <link.h>
+#include <GLES3/gl3.h>
 #include <dlfcn.h>
-#include <cstdio>
-#include <cstring>
-#include <cmath>
-#include <cstdint>
-#include <string>
-#include <vector>
-#include <fstream>
-#include <sstream>
-#include <iomanip>
-#include <thread>
+#include <link.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <atomic>
-#include <chrono>
-#include <algorithm>
-#include "dobby.h"
+#include <mutex>
+#include <cstdint>
+#include <cstring>
+#include <ctime>
+#include <cfloat>
+#include <cmath>
+#include <vector>
+
+#include "offsets.hpp"
+#include "imgui.h"
+#include "imgui_impl_android.h"
+#include "imgui_impl_opengl3.h"
 
 #define LOG_TAG "RaveCheat"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
-// ===================== SHA-256 =====================
-class SHA256 {
-public:
-    static std::string hash(const std::string& data) {
-        static const uint32_t K[64] = {
-            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-            0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-            0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-            0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-            0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-            0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
-        };
-        uint32_t H[8] = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
-                          0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 };
-        auto rotr = [](uint32_t x, uint32_t n){ return (x >> n) | (x << (32 - n)); };
-        std::string msg = data;
-        uint64_t bitLen = (uint64_t)msg.size() * 8;
-        msg.push_back((char)0x80);
-        while (msg.size() % 64 != 56) msg.push_back((char)0x00);
-        for (int i = 7; i >= 0; --i) msg.push_back((char)((bitLen >> (i * 8)) & 0xFF));
-        for (size_t off = 0; off < msg.size(); off += 64) {
-            uint32_t W[64];
-            for (int i = 0; i < 16; ++i) {
-                W[i] = ((uint8_t)msg[off + i*4] << 24) |
-                       ((uint8_t)msg[off + i*4 + 1] << 16) |
-                       ((uint8_t)msg[off + i*4 + 2] << 8) |
-                       ((uint8_t)msg[off + i*4 + 3]);
-            }
-            for (int i = 16; i < 64; ++i) {
-                uint32_t s0 = rotr(W[i-15],7) ^ rotr(W[i-15],18) ^ (W[i-15] >> 3);
-                uint32_t s1 = rotr(W[i-2],17) ^ rotr(W[i-2],19) ^ (W[i-2] >> 10);
-                W[i] = W[i-16] + s0 + W[i-7] + s1;
-            }
-            uint32_t a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
-            for (int i = 0; i < 64; ++i) {
-                uint32_t S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
-                uint32_t ch = (e & f) ^ (~e & g);
-                uint32_t t1 = h + S1 + ch + K[i] + W[i];
-                uint32_t S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
-                uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-                uint32_t t2 = S0 + maj;
-                h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
-            }
-            H[0]+=a; H[1]+=b; H[2]+=c; H[3]+=d;
-            H[4]+=e; H[5]+=f; H[6]+=g; H[7]+=h;
-        }
-        std::ostringstream out;
-        for (int i = 0; i < 8; ++i) out << std::hex << std::setw(8) << std::setfill('0') << H[i];
-        return out.str();
-    }
-    static std::string file(const std::string& path) {
-        std::ifstream f(path, std::ios::binary);
-        if (!f) return "";
-        std::ostringstream ss; ss << f.rdbuf();
-        return hash(ss.str());
-    }
-};
-
 // ===================== КОНФИГ =====================
 struct Config {
-    bool aimbot = false, triggerbot = false, esp = true;
-    float aimFov = 120.f, aimSmooth = 5.f;
-    int triggerDelayMs = 40, boxColor = 0x00FF00;
-    int menuX = 40, menuY = 120, menuW = 300, menuH = 380;
-    int menuAccent = 0xFF00AA;
-    bool menuOpen = true;
-    std::string title = "RaveCheat 1.2.0";
-    std::string signature;
+    bool  esp_enabled  = true;
+    bool  esp_box      = true;
+    bool  esp_health   = true;
+    bool  esp_armor    = true;
+    bool  esp_name     = true;
+    bool  esp_snapline = false;
+    bool  esp_team     = true;
+    bool  esp_fov      = true;
+    float box_color[4] = {1.0f, 0.2f, 0.25f, 1.0f};
+    float team_color[4]= {0.2f, 0.6f, 1.0f, 1.0f};
+    float box_thick    = 1.6f;
 
-    std::string serialize() const {
-        std::ostringstream o;
-        o << "aimbot=" << aimbot << "\ntriggerbot=" << triggerbot
-          << "\nesp=" << esp << "\naimFov=" << aimFov
-          << "\naimSmooth=" << aimSmooth << "\ntriggerDelayMs=" << triggerDelayMs
-          << "\nboxColor=" << boxColor << "\nmenuX=" << menuX
-          << "\nmenuY=" << menuY << "\nmenuW=" << menuW
-          << "\nmenuH=" << menuH << "\nmenuAccent=" << menuAccent
-          << "\nmenuOpen=" << menuOpen << "\ntitle=" << title << "\n";
-        return o.str();
-    }
+    bool  aimbot       = false;
+    bool  aim_head     = true;
+    float aim_fov      = 120.f;
+    float aim_smooth   = 5.f;
+    bool  aim_auto_fire= false;
 
-    void save(const std::string& p) {
-        std::string body = serialize();
-        signature = SHA256::hash(body);
-        std::ofstream f(p);
-        f << body << "signature=" << signature << "\n";
-    }
+    bool  triggerbot   = false;
+    int   trigger_delay= 40;
+    int   trigger_hitbox=0;
+    float trigger_fov  = 30.f;
 
-    bool load(const std::string& p) {
-        std::ifstream f(p);
-        if (!f) return false;
-        std::string body, line, sig;
-        while (std::getline(f, line)) {
-            if (line.rfind("signature=", 0) == 0) { sig = line.substr(10); continue; }
-            body += line + "\n";
-        }
-        std::string expect = SHA256::hash(body);
-        if (sig != expect) {
-            LOGI("RaveCheat: config SHA-256 mismatch, using defaults");
-            return false;
-        }
-        std::istringstream is(body);
-        while (std::getline(is, line)) {
-            auto eq = line.find('='); if (eq == std::string::npos) continue;
-            std::string k = line.substr(0, eq), v = line.substr(eq + 1);
-            if (k == "aimbot") aimbot = std::stoi(v);
-            else if (k == "triggerbot") triggerbot = std::stoi(v);
-            else if (k == "esp") esp = std::stoi(v);
-            else if (k == "aimFov") aimFov = std::stof(v);
-            else if (k == "aimSmooth") aimSmooth = std::stof(v);
-            else if (k == "triggerDelayMs") triggerDelayMs = std::stoi(v);
-            else if (k == "boxColor") boxColor = std::stoi(v);
-            else if (k == "menuX") menuX = std::stoi(v);
-            else if (k == "menuY") menuY = std::stoi(v);
-            else if (k == "menuW") menuW = std::stoi(v);
-            else if (k == "menuH") menuH = std::stoi(v);
-            else if (k == "menuAccent") menuAccent = std::stoi(v);
-            else if (k == "menuOpen") menuOpen = std::stoi(v);
-            else if (k == "title") title = v;
-        }
-        signature = sig;
-        return true;
-    }
-};
+    int   hp_off       = 0x10;
+    int   armor_off    = 0x14;
+    int   team_off     = 0x12;
+} cfg;
 
-// ===================== МАТЕМАТИКА =====================
+static uintptr_t g_unity_base = 0;
+static std::atomic<bool> g_running{false};
+
+template <typename T>
+static bool rmem(uintptr_t addr, T& out) {
+    if (addr < 0x10000000ULL || addr > 0x800000000000ULL) return false;
+    memcpy(&out, (void*)addr, sizeof(T));
+    return true;
+}
+
 struct Vec3 { float x, y, z; };
-struct Vec2 { float x, y; };
-static inline float dist2d(const Vec2& a, const Vec2& b) {
-    float dx = a.x - b.x, dy = a.y - b.y; return sqrtf(dx*dx + dy*dy);
-}
-static inline float dist3d(const Vec3& a, const Vec3& b) {
-    float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-    return sqrtf(dx*dx + dy*dy + dz*dz);
+
+static uintptr_t find_libunity() {
+    uintptr_t found = 0;
+    dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* data) -> int {
+        if (info->dlpi_name && strstr(info->dlpi_name, "libunity.so")) {
+            *(uintptr_t*)data = info->dlpi_addr;
+            return 1;
+        }
+        return 0;
+    }, &found);
+    return found;
 }
 
-// ===================== СУЩНОСТЬ =====================
-struct Entity {
-    uintptr_t addr = 0;
-    Vec3 pos{}, head{};
-    int health = 0, team = 0;
-    bool valid = false, visible = false, enemy = false;
-    float dist = 0;
-    Vec2 screen{}, screenHead{};
-    float boxH = 0, boxW = 0;
+// ===================== IL2CPP C API =====================
+using DomainGet_t          = void* (*)();
+using DomainAssemblyOpen_t = void* (*)(void*, const char*);
+using AssemblyGetImage_t   = void* (*)(void*);
+using ClassFromName_t      = void* (*)(void*, const char*, const char*);
+using ClassGetType_t       = void* (*)(void*);
+using TypeGetObject_t      = void* (*)(void*);
+using ArrayLength_t        = uint32_t (*)(void*);
+using ClassGetField_t      = void* (*)(void*, const char*);
+using FieldGetOffset_t     = int32_t (*)(void*);
+using GetPlayerPos_t       = Vec3 (*)(void*, const void*);
+using FindObjectsOfType_t  = void* (*)(void*, const void*);
+using GetMainCamera_t      = uintptr_t (*)(const void*);
+using WorldToScreen_t      = Vec3 (*)(uintptr_t, Vec3, const void*);
+
+static void* find_il2cpp_class(const char* image_name, const char* ns, const char* cls_name) {
+    auto domain_get = (DomainGet_t)(g_unity_base + 0x68E104C);
+    auto asm_open   = (DomainAssemblyOpen_t)(g_unity_base + 0x68E1050);
+    auto asm_image  = (AssemblyGetImage_t)(g_unity_base + 0x68E0EF0);
+    auto class_from = (ClassFromName_t)(g_unity_base + 0x68E0F14);
+    void* domain = domain_get();
+    if (!domain) return nullptr;
+    void* assembly = asm_open(domain, image_name);
+    if (!assembly) return nullptr;
+    void* image = asm_image(assembly);
+    if (!image) return nullptr;
+    return class_from(image, ns, cls_name);
+}
+
+// ===================== ESP =====================
+struct PlayerSnap {
+    ImVec2 screen; float depth;
+    uint16_t hp, armor, team;
+    bool has_hp;
 };
+static std::vector<PlayerSnap> g_esp_players;
 
-// ===================== ДОСТУП К ПАМЯТИ =====================
-static uintptr_t gLibBase = 0;
-static size_t gLibSize = 0;
-static int phdrCb(struct dl_phdr_info* info, size_t, void*) {
-    if (!info->dlpi_name || !strstr(info->dlpi_name, "libil2cpp.so")) return 0;
-    gLibBase = info->dlpi_addr;
-    for (int i = 0; i < info->dlpi_phnum; ++i)
-        if (info->dlpi_phdr[i].p_type == PT_LOAD)
-            gLibSize = std::max(gLibSize,
-                (size_t)(info->dlpi_phdr[i].p_vaddr + info->dlpi_phdr[i].p_memsz));
-    return 1;
-}
-static void initLib() { dl_iterate_phdr(phdrCb, nullptr); }
-template<typename T> static inline T rd(uintptr_t a) { return *(T*)a; }
-template<typename T> static inline void wr(uintptr_t a, T v) { *(T*)a = v; }
+static void update_esp() {
+    static int64_t last_ms = 0;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now_ms = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+    if (now_ms - last_ms < 150) return;
+    last_ms = now_ms;
 
-// ===================== ОФФСЕТЫ =====================
-static uintptr_t offEntityList   = 0x0;
-static uintptr_t offLocalPlayer  = 0x0;
-static uintptr_t offViewMatrix   = 0x0;
-static uintptr_t offHealth       = 0x0;
-static uintptr_t offTeam         = 0x0;
-static uintptr_t offPos          = 0x0;
-static uintptr_t offHead         = 0x0;
-static uintptr_t offVisible      = 0x0;
-static uintptr_t offCamAngles    = 0x0;
-static uintptr_t offShootFlag    = 0x0;
-static uintptr_t entitySize      = 0x0;
-static int maxEntities           = 64;
+    static void* player_class = nullptr;
+    static void* cached_type_obj = nullptr;
+    if (!player_class) {
+        player_class = find_il2cpp_class("Axlebolt.Standoff.Gameplay.Player.dll",
+                                         "Axlebolt.Standoff.Gameplay.Player", "cxw");
+        if (player_class) {
+            void* ydk_class = find_il2cpp_class("Axlebolt.Standoff.Gameplay.Player.dll",
+                                                "Axlebolt.Standoff.Gameplay.Player", "ydk");
+            auto class_get_field = (ClassGetField_t)(g_unity_base + 0x68E0FA8);
+            auto field_get_off   = (FieldGetOffset_t)(g_unity_base + 0x68E1120);
+            if (ydk_class) {
+                void* f_hp = class_get_field(ydk_class, "lwse");
+                void* f_ar = class_get_field(ydk_class, "xrpa");
+                void* f_tm = class_get_field(ydk_class, "rudp");
+                if (f_hp) cfg.hp_off    = field_get_off(f_hp);
+                if (f_ar) cfg.armor_off = field_get_off(f_ar);
+                if (f_tm) cfg.team_off  = field_get_off(f_tm);
+            }
+            LOGI("cxw found hp=0x%x ar=0x%x tm=0x%x", cfg.hp_off, cfg.armor_off, cfg.team_off);
+        } else return;
+    }
+    if (!cached_type_obj) {
+        auto class_get_type  = (ClassGetType_t)(g_unity_base + 0x68E1024);
+        auto type_get_object = (TypeGetObject_t)(g_unity_base + 0x68E1254);
+        cached_type_obj = type_get_object(class_get_type(player_class));
+        if (!cached_type_obj) return;
+    }
 
-// ===================== СКАН =====================
-static std::vector<Entity> scan() {
-    std::vector<Entity> out;
-    if (!gLibBase) return out;
-    uintptr_t local = rd<uintptr_t>(gLibBase + offLocalPlayer);
-    Vec3 lp{}; int lt = 0;
-    if (local) { lp = rd<Vec3>(local + offPos); lt = rd<int>(local + offTeam); }
-    for (int i = 0; i < maxEntities; ++i) {
-        uintptr_t a = gLibBase + offEntityList + i * entitySize;
-        int hp = rd<int>(a + offHealth);
-        if (hp <= 0 || hp > 100) continue;
-        Entity e{};
-        e.addr = a; e.health = hp;
-        e.team = rd<int>(a + offTeam);
-        e.pos = rd<Vec3>(a + offPos);
-        e.head = rd<Vec3>(a + offHead);
-        e.visible = rd<bool>(a + offVisible);
-        e.enemy = (e.team != lt);
-        e.dist = dist3d(e.pos, lp);
-        e.valid = true;
-        out.push_back(e);
-    }
-    return out;
-}
+    uintptr_t cam = ((GetMainCamera_t)(g_unity_base + so2::rva::Camera_get_main))(nullptr);
+    if (!cam) return;
+    auto w2s = (WorldToScreen_t)(g_unity_base + so2::rva::Camera_WorldToScreen);
+    auto get_pos = (GetPlayerPos_t)(g_unity_base + so2::rva::Player_get_pos);
+    auto find_objs = (FindObjectsOfType_t)(g_unity_base + 0x70AD0B8);
+    auto arr_len = (ArrayLength_t)(g_unity_base + 0x68E0ED0);
 
-// ===================== ПРОЕКЦИЯ =====================
-static void project(std::vector<Entity>& list, int w, int h) {
-    float vm[16]{};
-    if (offViewMatrix) memcpy(vm, (void*)(gLibBase + offViewMatrix), 64);
-    for (auto& e : list) {
-        auto w2s = [&](const Vec3& p, Vec2& s) -> bool {
-            float x = p.x*vm[0] + p.y*vm[4] + p.z*vm[8] + vm[12];
-            float y = p.x*vm[1] + p.y*vm[5] + p.z*vm[9] + vm[13];
-            float ww = p.x*vm[3] + p.y*vm[7] + p.z*vm[11] + vm[15];
-            if (ww < 0.01f) return false;
-            float inv = 1.f / ww;
-            s.x = (w*0.5f)*(1 + x*inv);
-            s.y = (h*0.5f)*(1 - y*inv);
-            return true;
-        };
-        Vec2 sc{}, sh{};
-        if (!w2s(e.pos, sc) || !w2s(e.head, sh)) { e.valid = false; continue; }
-        e.screen = sc; e.screenHead = sh;
-        e.boxH = fabsf(sc.y - sh.y) * 1.6f;
-        e.boxW = e.boxH * 0.45f;
-    }
-}
+    uintptr_t arr = (uintptr_t)find_objs(cached_type_obj, nullptr);
+    std::vector<PlayerSnap> out;
+    if (arr) {
+        uint32_t len = arr_len((void*)arr);
+        if (len < 256) {
+            float screen_h = ImGui::GetIO().DisplaySize.y;
+            for (uint32_t i = 0; i < len && i < 64; i++) {
+                uintptr_t p_obj = 0;
+                if (!rmem(arr + 0x20 + i * 8, p_obj) || !p_obj) continue;
+                Vec3 p = get_pos((void*)p_obj, nullptr);
+                Vec3 s = w2s(cam, p, nullptr);
+                if (s.z <= 0.5f || s.z > 400.0f) continue;
 
-// ===================== ОВЕРЛЕЙ =====================
-class Overlay {
-public:
-    int width = 0, height = 0;
-    Config* cfg = nullptr;
-    std::atomic<bool> running{ true };
-    void init() {
-        GLint vp[4]; glGetIntegerv(GL_VIEWPORT, vp);
-        width = vp[2]; height = vp[3];
-    }
-    void line(float x1, float y1, float x2, float y2, int color, float th = 2.f) {
-        glColor4f(((color>>16)&255)/255.f, ((color>>8)&255)/255.f, (color&255)/255.f, 1.f);
-        glLineWidth(th);
-        float v[] = { x1, height-y1, x2, height-y2 };
-        glEnableClientState(GL_VERTEX_ARRAY);
-        glVertexPointer(2, GL_FLOAT, 0, v);
-        glDrawArrays(GL_LINES, 0, 2);
-        glDisableClientState(GL_VERTEX_ARRAY);
-    }
-    void fillRect(float x, float y, float w, float h, int color, int alpha = 255) {
-        glColor4f(((color>>16)&255)/255.f, ((color>>8)&255)/255.f, (color&255)/255.f, alpha/255.f);
-        float v[] = { x, height-y, x+w, height-y, x, height-(y+h),
-                      x+w, height-y, x+w, height-(y+h), x, height-(y+h) };
-        glEnableClientState(GL_VERTEX_ARRAY);
-        glVertexPointer(2, GL_FLOAT, 0, v);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        glDisableClientState(GL_VERTEX_ARRAY);
-    }
-    void drawToggle(int x, int y, bool on) {
-        fillRect(x, y, 20, 20, on ? 0x00FF88 : 0x555555, 255);
-        fillRect(x+28, y+4, 100, 12, on ? 0x00FF88 : 0x777777, 200);
-    }
-    void drawSlider(int x, int y, float val, float mn, float mx) {
-        fillRect(x, y, 180, 8, 0x444444, 255);
-        float t = (val-mn)/(mx-mn);
-        fillRect(x, y, 180*t, 8, 0xFF00AA, 255);
-        fillRect(x+180*t-6, y-6, 12, 20, 0xFFFFFF, 255);
-    }
-    void drawMenu(const Config& c) {
-        if (!c.menuOpen) return;
-        int x = c.menuX, y = c.menuY, w = c.menuW, h = c.menuH;
-        fillRect(x, y, w, h, 0x1A1A1A, 230);
-        fillRect(x, y, w, 30, c.menuAccent, 255);
-        int ry = y + 42;
-        drawToggle(x+12, ry, c.aimbot); ry += 32;
-        drawToggle(x+12, ry, c.triggerbot); ry += 32;
-        drawToggle(x+12, ry, c.esp); ry += 32;
-        drawSlider(x+12, ry, c.aimFov, 20, 300); ry += 38;
-        drawSlider(x+12, ry, c.aimSmooth, 1, 20); ry += 38;
-        drawSlider(x+12, ry, (float)c.triggerDelayMs, 0, 200);
-    }
-    void render(const std::vector<Entity>& list, const Config& c) {
-        glViewport(0, 0, width, height);
-        glDisable(GL_DEPTH_TEST);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        if (c.esp) {
-            for (const auto& e : list) {
-                if (!e.valid || !e.enemy) continue;
-                float x = e.screen.x - e.boxW/2, y = e.screen.y;
-                line(x, y, x+e.boxW, y, c.boxColor);
-                line(x, y+e.boxH, x+e.boxW, y+e.boxH, c.boxColor);
-                line(x, y, x, y+e.boxH, c.boxColor);
-                line(x+e.boxW, y, x+e.boxW, y+e.boxH, c.boxColor);
-                float hpH = e.boxH * e.health / 100.f;
-                fillRect(x-5, y+(e.boxH-hpH), 3, hpH, 0x00FF00);
+                PlayerSnap ps{{s.x, screen_h - s.y}, s.z, 100, 0, 0, false};
+                uintptr_t ydk = 0;
+                if (rmem(p_obj + so2::off::cxw_stats_ydk, ydk) && ydk) {
+                    uint16_t hp = 0, ar = 0, tm = 0;
+                    if (rmem(ydk + cfg.hp_off, hp) &&
+                        rmem(ydk + cfg.armor_off, ar) &&
+                        rmem(ydk + cfg.team_off, tm) && hp <= 200) {
+                        ps.hp = hp; ps.armor = ar; ps.team = tm; ps.has_hp = true;
+                    }
+                }
+                out.push_back(ps);
             }
         }
-        drawMenu(c);
     }
-};
+    g_esp_players.swap(out);
+}
+
+static void draw_esp() {
+    if (!cfg.esp_enabled) return;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImU32 enemyCol = ImGui::ColorConvertFloat4ToU32(ImVec4(cfg.box_color[0], cfg.box_color[1], cfg.box_color[2], cfg.box_color[3]));
+    ImU32 teamCol  = ImGui::ColorConvertFloat4ToU32(ImVec4(cfg.team_color[0], cfg.team_color[1], cfg.team_color[2], cfg.team_color[3]));
+    ImVec2 center(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y);
+
+    for (const auto& p : g_esp_players) {
+        float h = 14000.0f / (p.depth + 1.0f);
+        if (h < 14) h = 14;
+        if (h > 700) h = 700;
+        float w = h * 0.48f;
+        ImVec2 tl(p.screen.x - w * 0.5f, p.screen.y - h * 0.5f);
+        ImVec2 br(p.screen.x + w * 0.5f, p.screen.y + h * 0.5f);
+        ImU32 col = (cfg.esp_team && p.team == 1) ? teamCol : enemyCol;
+
+        if (cfg.esp_box) dl->AddRect(tl, br, col, 0.0f, 0, cfg.box_thick);
+        if (cfg.esp_snapline) dl->AddLine(center, ImVec2(p.screen.x, br.y), col, 1.0f);
+
+        if (cfg.esp_health) {
+            float ratio = p.has_hp ? (p.hp / 100.0f) : 1.0f;
+            if (ratio > 1.f) ratio = 1.f;
+            ImVec2 bar_bg(tl.x - 6, tl.y);
+            dl->AddRectFilled(ImVec2(bar_bg.x, bar_bg.y + h*(1.0f-ratio)),
+                              ImVec2(bar_bg.x+4, br.y), IM_COL32(40,230,90,255));
+            dl->AddRect(ImVec2(bar_bg.x, bar_bg.y),
+                        ImVec2(bar_bg.x+4, br.y), IM_COL32(0,0,0,200), 0, 0, 1.0f);
+        }
+        if (cfg.esp_armor) {
+            float ratio = p.has_hp ? (p.armor / 100.0f) : 0.0f;
+            if (ratio > 1.f) ratio = 1.f;
+            ImVec2 bar_bg(tl.x - 12, tl.y);
+            dl->AddRectFilled(ImVec2(bar_bg.x, bar_bg.y + h*(1.0f-ratio)),
+                              ImVec2(bar_bg.x+4, br.y), IM_COL32(60,140,255,255));
+        }
+        if (cfg.esp_name) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%dm HP %d", (int)p.depth, p.hp);
+            dl->AddText(ImVec2(tl.x, tl.y - 16), IM_COL32_WHITE, buf);
+        }
+    }
+    if (cfg.esp_fov) {
+        ImVec2 c(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f);
+        dl->AddCircle(c, cfg.aim_fov * 0.5f, IM_COL32_WHITE, 72, 1.5f);
+    }
+}
 
 // ===================== АИМБОТ =====================
-static void aimbotStep(const std::vector<Entity>& list, const Config& c, int w, int h) {
-    if (!c.aimbot || !offCamAngles) return;
-    Vec2 center{ w*0.5f, h*0.5f };
-    Entity best{}; float bd = c.aimFov;
-    for (const auto& e : list) {
-        if (!e.valid || !e.enemy) continue;
-        float d = dist2d(e.screenHead, center);
-        if (d < bd) { bd = d; best = e; }
+static void aimbot_step() {
+    if (!cfg.aimbot) return;
+    ImVec2 center(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f);
+    float best = cfg.aim_fov;
+    PlayerSnap* bestP = nullptr;
+    for (auto& p : g_esp_players) {
+        float d = sqrtf((p.screen.x - center.x)*(p.screen.x - center.x) +
+                        (p.screen.y - center.y)*(p.screen.y - center.y));
+        if (d < best) { best = d; bestP = &p; }
     }
-    if (!best.valid) return;
-    uintptr_t local = rd<uintptr_t>(gLibBase + offLocalPlayer);
-    if (!local) return;
-    Vec3 cam = rd<Vec3>(local + offPos);
-    Vec3 d = { best.head.x - cam.x, best.head.y - cam.y, best.head.z - cam.z };
-    float yaw = atan2f(d.x, d.z) * 180.f / M_PI;
-    float pitch = atan2f(d.y, sqrtf(d.x*d.x + d.z*d.z)) * 180.f / M_PI;
-    uintptr_t p = gLibBase + offCamAngles;
-    wr<float>(p, pitch);
-    wr<float>(p + 4, yaw);
+    if (!bestP) return;
+    LOGI("aim -> depth %.1f hp %d", bestP->depth, bestP->hp);
 }
 
 // ===================== ТРИГГЕРБОТ =====================
-static void triggerbotStep(const std::vector<Entity>& list, const Config& c, int w, int h) {
-    if (!c.triggerbot || !offShootFlag) return;
-    Vec2 center{ w*0.5f, h*0.5f };
-    for (const auto& e : list) {
-        if (!e.valid || !e.enemy) continue;
-        if (dist2d(e.screenHead, center) > 30.f) continue;
-        std::this_thread::sleep_for(std::chrono::milliseconds(c.triggerDelayMs));
-        wr<bool>(gLibBase + offShootFlag, true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        wr<bool>(gLibBase + offShootFlag, false);
+static void triggerbot_step() {
+    if (!cfg.triggerbot) return;
+    ImVec2 center(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f);
+    for (const auto& p : g_esp_players) {
+        float d = sqrtf((p.screen.x - center.x)*(p.screen.x - center.x) +
+                        (p.screen.y - center.y)*(p.screen.y - center.y));
+        if (d > cfg.trigger_fov) continue;
+        usleep(cfg.trigger_delay * 1000);
+        LOGI("trigger -> depth %.1f", p.depth);
         return;
     }
 }
 
-// ===================== ХУК =====================
-static EGLBoolean (*origSwap)(EGLDisplay, EGLSurface) = nullptr;
-static Overlay* gOverlay = nullptr;
-static Config* gCfg = nullptr;
-static EGLBoolean hookSwap(EGLDisplay d, EGLSurface s) {
-    if (gOverlay && gCfg) {
-        auto list = scan();
-        project(list, gOverlay->width, gOverlay->height);
-        gOverlay->render(list, *gCfg);
-        aimbotStep(list, *gCfg, gOverlay->width, gOverlay->height);
-        triggerbotStep(list, *gCfg, gOverlay->width, gOverlay->height);
+// ===================== МЕНЮ =====================
+static bool g_menu_open = true;
+
+static void render_menu() {
+    if (ImGui::Button(g_menu_open ? "RaveCheat [X]" : "RaveCheat", ImVec2(160, 55)))
+        g_menu_open = !g_menu_open;
+    if (!g_menu_open) return;
+
+    ImGui::SetNextWindowSize(ImVec2(680, 480), ImGuiCond_FirstUseEver);
+    ImGui::Begin("RaveCheat | 1.2.0 [no-root]", &g_menu_open, ImGuiWindowFlags_NoCollapse);
+    if (ImGui::BeginTabBar("tabs")) {
+        if (ImGui::BeginTabItem("ESP")) {
+            ImGui::Checkbox("ESP", &cfg.esp_enabled);
+            ImGui::Checkbox("Box", &cfg.esp_box); ImGui::SameLine();
+            ImGui::Checkbox("HP", &cfg.esp_health); ImGui::SameLine();
+            ImGui::Checkbox("Armor", &cfg.esp_armor); ImGui::SameLine();
+            ImGui::Checkbox("Team", &cfg.esp_team);
+            ImGui::Checkbox("Name/Dist", &cfg.esp_name); ImGui::SameLine();
+            ImGui::Checkbox("Snapline", &cfg.esp_snapline); ImGui::SameLine();
+            ImGui::Checkbox("FOV", &cfg.esp_fov);
+            ImGui::ColorEdit4("Box Color", cfg.box_color);
+            ImGui::ColorEdit4("Team Color", cfg.team_color);
+            ImGui::SliderFloat("Thickness", &cfg.box_thick, 1.0f, 4.0f);
+            ImGui::Text("Players: %zu", g_esp_players.size());
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Aimbot")) {
+            ImGui::Checkbox("Aimbot", &cfg.aimbot);
+            ImGui::Checkbox("Head only", &cfg.aim_head);
+            ImGui::SliderFloat("FOV", &cfg.aim_fov, 20.0f, 400.0f);
+            ImGui::SliderFloat("Smooth", &cfg.aim_smooth, 1.0f, 20.0f);
+            ImGui::Checkbox("Auto-fire", &cfg.aim_auto_fire);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Trigger")) {
+            ImGui::Checkbox("Triggerbot", &cfg.triggerbot);
+            ImGui::SliderInt("Delay ms", &cfg.trigger_delay, 0, 200);
+            ImGui::SliderFloat("FOV", &cfg.trigger_fov, 5.0f, 100.0f);
+            ImGui::Combo("Hitbox", &cfg.trigger_hitbox, "Head\0Body\0Any\0");
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Fix")) {
+            ImGui::Text("ydk HP off:   +0x%X", cfg.hp_off);
+            ImGui::Text("ydk Armor off:+0x%X", cfg.armor_off);
+            ImGui::Text("ydk Team off: +0x%X", cfg.team_off);
+            ImGui::TextWrapped("Offsets resolved automatically via IL2CPP FieldInfo.");
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
-    return origSwap(d, s);
+    ImGui::End();
 }
 
-// ===================== ЗАГРУЗКА =====================
-__attribute__((constructor))
-static void onLoad() {
-    initLib();
-    if (!gLibBase) return;
-    gCfg = new Config();
-    if (!gCfg->load("/data/local/tmp/ravecheat.cfg")) {
-        gCfg->save("/data/local/tmp/ravecheat.cfg");
+// ===================== ХУК eglSwapBuffers =====================
+static bool g_imgui_init = false;
+static ANativeWindow* g_window = nullptr;
+using SwapBuffers_t = int (*)(EGLDisplay, EGLSurface);
+static SwapBuffers_t g_orig_swap = nullptr;
+
+static int my_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
+    if (!g_imgui_init) {
+        EGLint native_win = 0;
+        eglQuerySurface(dpy, surf, 0x305B, &native_win);
+        g_window = (ANativeWindow*)native_win;
+        if (g_window) {
+            IMGUI_CHECKVERSION();
+            ImGui::CreateContext();
+            ImGui::GetStyle().ScaleAllSizes(1.6f);
+            ImGui::GetIO().FontGlobalScale = 1.6f;
+            ImGui_ImplAndroid_Init(g_window);
+            ImGui_ImplOpenGL3_Init("#version 300 es");
+            g_imgui_init = true;
+            LOGI("ImGui initialized");
+        }
     }
-    gOverlay = new Overlay();
-    gOverlay->cfg = gCfg;
-    gOverlay->init();
-    void* sym = dlsym(RTLD_DEFAULT, "eglSwapBuffers");
-    if (sym) DobbyHook(sym, (void*)hookSwap, (void**)&origSwap);
-    LOGI("RaveCheat loaded, libil2cpp=0x%lx cfgSha=%s",
-         gLibBase, gCfg->signature.c_str());
+    if (g_imgui_init) {
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplAndroid_NewFrame();
+        ImGui::NewFrame();
+        if (cfg.esp_enabled && g_unity_base) update_esp();
+        draw_esp();
+        aimbot_step();
+        triggerbot_step();
+        render_menu();
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    }
+    return g_orig_swap(dpy, surf);
+}
+
+static int hook_got_egl() {
+    struct HookCtx { uintptr_t found_orig = 0; int patched = 0; };
+    HookCtx hc;
+    dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* data) -> int {
+        HookCtx* ctx = (HookCtx*)data;
+        if (!info->dlpi_name || !strstr(info->dlpi_name, ".so")) return 0;
+        const Elf64_Dyn* dyn = nullptr;
+        for (int i = 0; i < info->dlpi_phnum; i++)
+            if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+                dyn = (const Elf64_Dyn*)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+                break;
+            }
+        if (!dyn) return 0;
+        uintptr_t jmprel=0, pltrelsz=0, strtab=0, symtab=0;
+        for (const Elf64_Dyn* d = dyn; d->d_tag != DT_NULL; d++) {
+            if (d->d_tag == DT_JMPREL)  jmprel  = info->dlpi_addr + d->d_un.d_ptr;
+            if (d->d_tag == DT_PLTRELSZ) pltrelsz= d->d_un.d_val;
+            if (d->d_tag == DT_STRTAB)  strtab  = info->dlpi_addr + d->d_un.d_ptr;
+            if (d->d_tag == DT_SYMTAB)  symtab  = info->dlpi_addr + d->d_un.d_ptr;
+        }
+        if (!jmprel || !pltrelsz || !strtab || !symtab) return 0;
+        size_t count = pltrelsz / sizeof(Elf64_Rela);
+        for (size_t i = 0; i < count; i++) {
+            const Elf64_Rela* rel = (const Elf64_Rela*)(jmprel + i * sizeof(Elf64_Rela));
+            uint32_t sym_idx = ELF64_R_SYM(rel->r_info);
+            const Elf64_Sym* sym = (const Elf64_Sym*)(symtab + sym_idx * sizeof(Elf64_Sym));
+            const char* sname = (const char*)(strtab + sym->st_name);
+            if (strcmp(sname, "eglSwapBuffers") == 0) {
+                uintptr_t* got_entry = (uintptr_t*)(info->dlpi_addr + rel->r_offset);
+                if (!ctx->found_orig) ctx->found_orig = *got_entry;
+                uintptr_t page = (uintptr_t)got_entry & ~(uintptr_t)4095;
+                mprotect((void*)page, 4096, PROT_READ | PROT_WRITE);
+                *got_entry = (uintptr_t)&my_eglSwapBuffers;
+                ctx->patched++;
+            }
+        }
+        return 0;
+    }, &hc);
+    if (hc.found_orig && hc.patched > 0) {
+        g_orig_swap = (SwapBuffers_t)hc.found_orig;
+        LOGI("eglSwapBuffers hooked in %d modules", hc.patched);
+        return 1;
+    }
+    return 0;
+}
+
+// ===================== ТОЧКА ВХОДА =====================
+static void* init_thread(void*) {
+    for (int i = 0; i < 60; i++) {
+        g_unity_base = find_libunity();
+        if (g_unity_base && hook_got_egl()) { g_running = true; return nullptr; }
+        usleep(500000);
+    }
+    while (!g_running) {
+        if (hook_got_egl()) { g_running = true; break; }
+        usleep(1000000);
+    }
+    return nullptr;
+}
+
+__attribute__((constructor))
+static void on_load() {
+    LOGI("libravecheat.so loaded");
+    pthread_t t;
+    pthread_create(&t, nullptr, init_thread, nullptr);
+    pthread_detach(t);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_so2_loader_Loader_nativeTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
+    if (!g_imgui_init) return;
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+    io.AddMousePosEvent(x, y);
+    if (action == 0) io.AddMouseButtonEvent(0, true);
+    else if (action == 1) { io.AddMouseButtonEvent(0, false); io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); }
 }
