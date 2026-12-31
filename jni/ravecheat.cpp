@@ -422,7 +422,7 @@ static void on_load() {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_so2_loader_Loader_nativeTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
+Java_com_ravecheat_loader_Loader_nativeTouch(JNIEnv*, jclass, jint action, jfloat x, jfloat y) {
     if (!g_imgui_init) return;
     ImGuiIO& io = ImGui::GetIO();
     io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
