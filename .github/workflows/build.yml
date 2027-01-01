@@ -25,16 +25,28 @@ jobs:
         run: |
           export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018
           $ANDROID_NDK_HOME/ndk-build -C jni
-          ls -la jni/libs/arm64-v8a/
+      - name: Locate and copy .so
+        run: |
+          mkdir -p out
+          if [ -f jni/obj/local/arm64-v8a/libravecheat.so ]; then
+            cp jni/obj/local/arm64-v8a/libravecheat.so out/libravecheat.so
+          elif [ -f jni/libs/arm64-v8a/libravecheat.so ]; then
+            cp jni/libs/arm64-v8a/libravecheat.so out/libravecheat.so
+          else
+            echo "libravecheat.so not found in known paths"
+            find jni -name '*.so' -print
+            exit 1
+          fi
+          ls -la out/
       - name: SHA-256 checksum
-        run: sha256sum jni/libs/arm64-v8a/libravecheat.so > libravecheat.sha256
+        run: sha256sum out/libravecheat.so > out/libravecheat.sha256
       - name: Upload .so
         uses: actions/upload-artifact@v4
         with:
           name: libravecheat
-          path: jni/libs/arm64-v8a/libravecheat.so
+          path: out/libravecheat.so
       - name: Upload checksum
         uses: actions/upload-artifact@v4
         with:
           name: libravecheat-sha256
-          path: libravecheat.sha256
+          path: out/libravecheat.sha256
