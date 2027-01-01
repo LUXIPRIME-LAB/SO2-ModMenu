@@ -32,7 +32,7 @@ jobs:
           cd "$LOADER_DIR"
           if [ ! -f gradlew ]; then gradle wrapper --gradle-version 8.7; fi
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease --no-daemon
       - name: Upload loader
         uses: actions/upload-artifact@v4
         with:
