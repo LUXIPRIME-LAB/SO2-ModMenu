@@ -25,6 +25,11 @@ jobs:
         run: |
           export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018
           $ANDROID_NDK_HOME/ndk-build -C jni
+          echo "--- built files ---"
+          find jni -name '*.so' -print
+          SO=$(find jni -name 'lib*.so' | head -n 1)
+          if [ -z "$SO" ]; then echo "no .so produced"; exit 1; fi
+          cp "$SO" jni/libs/arm64-v8a/libravecheat.so
       - name: SHA-256 checksum
         run: sha256sum jni/libs/arm64-v8a/libravecheat.so > libravecheat.sha256
       - name: Upload .so
