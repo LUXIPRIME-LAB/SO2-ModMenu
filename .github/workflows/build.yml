@@ -24,19 +24,20 @@ jobs:
       - name: Build .so
         run: |
           export ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018
-          $ANDROID_NDK_HOME/ndk-build -C jni
+          JNI_DIR=$(find . -type d -name jni | head -n 1)
+          echo "JNI_DIR=$JNI_DIR"
+          $ANDROID_NDK_HOME/ndk-build -C "$JNI_DIR"
       - name: Locate and copy .so
         run: |
           mkdir -p out
-          if [ -f jni/obj/local/arm64-v8a/libravecheat.so ]; then
-            cp jni/obj/local/arm64-v8a/libravecheat.so out/libravecheat.so
-          elif [ -f jni/libs/arm64-v8a/libravecheat.so ]; then
-            cp jni/libs/arm64-v8a/libravecheat.so out/libravecheat.so
-          else
-            echo "libravecheat.so not found in known paths"
-            find jni -name '*.so' -print
+          SO=$(find . -name 'libravecheat.so' | head -n 1)
+          echo "SO=$SO"
+          if [ -z "$SO" ]; then
+            echo "libravecheat.so not found"
+            find . -name '*.so' -print
             exit 1
           fi
+          cp "$SO" out/libravecheat.so
           ls -la out/
       - name: SHA-256 checksum
         run: sha256sum out/libravecheat.so > out/libravecheat.sha256
