@@ -1,11 +1,32 @@
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}
 apply plugin: 'com.android.application'
+
 android {
-    compileSdkVersion 34
+    namespace 'com.ravecheat.loader'
+    compileSdk 34
     defaultConfig {
         applicationId "com.ravecheat.loader"
-        minSdkVersion 24
-        targetSdkVersion 34
+        minSdk 24
+        targetSdk 34
         versionCode 1
         versionName "1.0"
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['src']
+            assets.srcDirs = ['assets']
+        }
     }
 }
