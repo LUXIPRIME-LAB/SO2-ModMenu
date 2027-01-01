@@ -9,6 +9,7 @@ LOCAL_SRC_FILES := \
     imgui/imgui_widgets.cpp \
     imgui/backends/imgui_impl_android.cpp \
     imgui/backends/imgui_impl_opengl3.cpp
-LOCAL_LDLIBS := -lEGL -lGLESv2 -llog -ldl -landroid
+LOCAL_LDLIBS := -lEGL -lGLESv3 -llog -ldl -landroid
+LOCAL_CFLAGS := -DIMGUI_IMPL_OPENGL_ES3
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/imgui $(LOCAL_PATH)/imgui/backends
 include $(BUILD_SHARED_LIBRARY)
