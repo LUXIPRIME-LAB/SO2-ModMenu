@@ -92,6 +92,7 @@ using GetPlayerPos_t       = Vec3 (*)(void*, const void*);
 using FindObjectsOfType_t  = void* (*)(void*, const void*);
 using GetMainCamera_t      = uintptr_t (*)(const void*);
 using WorldToScreen_t      = Vec3 (*)(uintptr_t, Vec3, const void*);
+using SetEulerAngles_t     = void (*)(void*, Vec3);
 
 static void* find_il2cpp_class(const char* image_name, const char* ns, const char* cls_name) {
     auto domain_get = (DomainGet_t)(g_unity_base + 0x68E104C);
@@ -111,10 +112,65 @@ static void* find_il2cpp_class(const char* image_name, const char* ns, const cha
 struct PlayerSnap {
     ImVec2 screen; float depth;
     uint16_t hp, armor, team;
+    uintptr_t obj;
     bool has_hp;
 };
 static std::vector<PlayerSnap> g_esp_players;
+static uintptr_t g_local_cxw = 0;
 
+// ===================== ПОИСК bvo В klb =====================
+// klb: vjfx (+0x10, yul[]), ywla (+0x38, yul[]), etwl (+0x40, Dictionary<Type,yul>)
+static uintptr_t find_bvo_for(uintptr_t cxw) {
+    uintptr_t klb = 0;
+    // wjm->oivr (klb) по 0x20; fallback 0x50
+    if (!rmem(cxw + 0x20, klb) || !klb) rmem(cxw + 0x50, klb);
+    if (!klb) return 0;
+    // проверяем vjfx и ywla (yul[])
+    for (int arrOff : {0x10, 0x38}) {
+        uintptr_t arr = 0;
+        if (!rmem(klb + arrOff, arr) || !arr) continue;
+        uint32_t len = 0;
+        if (!rmem(arr + 0x18, len) || len == 0 || len > 512) continue;
+        for (uint32_t i = 0; i < len; i++) {
+            uintptr_t comp = 0;
+            if (!rmem(arr + 0x20 + i * 8, comp) || !comp) continue;
+            uint8_t st = 0, pr = 0;
+            rmem(comp + 0x10, st);
+            rmem(comp + 0x12, pr);
+            if (st <= 4 && pr <= 4) {
+                return comp; // кандидат в bvo
+            }
+        }
+    }
+    // fallback: etwl (Dictionary<Type,yul>) +0x40 — перебор значений
+    uintptr_t dict = 0;
+    if (rmem(klb + 0x40, dict) && dict) {
+        uintptr_t entries = 0; int count = 0;
+        if (rmem(dict + 0x10, entries) && rmem(dict + 0x18, count) && entries && count > 0 && count < 256) {
+            for (int i = 0; i < count; i++) {
+                uintptr_t val = 0;
+                // Entry: hashCode(4), next(4), key(8), value(8) — value на +0x10 от entry
+                if (!rmem(entries + i * 0x20 + 0x10, val) || !val) continue;
+                uint8_t st = 0, pr = 0;
+                rmem(val + 0x10, st);
+                rmem(val + 0x12, pr);
+                if (st <= 4 && pr <= 4) return val;
+            }
+        }
+    }
+    return 0;
+}
+
+static void trigger_shoot(uintptr_t bvo) {
+    if (!bvo) return;
+    uint8_t two = 2;
+    memcpy((void*)(bvo + 0x10), &two, 1);
+    usleep(cfg.trigger_delay * 1000);
+    uint8_t zero = 0;
+    memcpy((void*)(bvo + 0x10), &zero, 1);
+}
+
+// ===================== ESP UPDATE =====================
 static void update_esp() {
     static int64_t last_ms = 0;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -170,7 +226,7 @@ static void update_esp() {
                 Vec3 s = w2s(cam, p, nullptr);
                 if (s.z <= 0.5f || s.z > 400.0f) continue;
 
-                PlayerSnap ps{{s.x, screen_h - s.y}, s.z, 100, 0, 0, false};
+                PlayerSnap ps{{s.x, screen_h - s.y}, s.z, 100, 0, 0, p_obj, false};
                 uintptr_t ydk = 0;
                 if (rmem(p_obj + so2::off::cxw_stats_ydk, ydk) && ydk) {
                     uint16_t hp = 0, ar = 0, tm = 0;
@@ -187,6 +243,7 @@ static void update_esp() {
     g_esp_players.swap(out);
 }
 
+// ===================== ESP DRAW =====================
 static void draw_esp() {
     if (!cfg.esp_enabled) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
@@ -234,7 +291,7 @@ static void draw_esp() {
     }
 }
 
-// ===================== АИМБОТ =====================
+// ===================== АИМБОТ (set_eulerAngles) =====================
 static void aimbot_step() {
     if (!cfg.aimbot) return;
     ImVec2 center(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f);
@@ -246,10 +303,35 @@ static void aimbot_step() {
         if (d < best) { best = d; bestP = &p; }
     }
     if (!bestP) return;
+
+    auto set_euler = (SetEulerAngles_t)(g_unity_base + 0x70AE3A4);
+    // bindings из локального игрока (cxw + 0x68), затем cam transform (bindings + 0x30)
+    uintptr_t local = 0;
+    // пробуем найти локального по совпадению объекта с камерой (упрощённо: первый cxw)
+    if (g_local_cxw == 0 && !g_esp_players.empty()) g_local_cxw = g_esp_players[0].obj;
+    local = g_local_cxw;
+    if (!local) return;
+    uintptr_t bindings = 0, camTr = 0;
+    if (!rmem(local + so2::off::cxw_bindings_or_state, bindings) || !bindings) return;
+    if (!rmem(bindings + so2::off::bind_camera_transform, camTr) || !camTr) return;
+
+    // угол к цели: берём позицию цели и камеры
+    uintptr_t cam = ((GetMainCamera_t)(g_unity_base + so2::rva::Camera_get_main))(nullptr);
+    if (!cam) return;
+    // Позиция цели — через Player_get_pos
+    auto get_pos = (GetPlayerPos_t)(g_unity_base + so2::rva::Player_get_pos);
+    Vec3 tgt = get_pos((void*)bestP->obj, nullptr);
+    // Позиция камеры (через Transform.get_position не стал — используем local pos как приближение)
+    Vec3 camPos = get_pos((void*)local, nullptr);
+    float dx = tgt.x - camPos.x, dy = tgt.y - camPos.y, dz = tgt.z - camPos.z;
+    float yaw = atan2f(dx, dz) * 180.f / M_PI;
+    float pitch = atan2f(dy, sqrtf(dx*dx + dz*dz)) * 180.f / M_PI;
+    Vec3 ang{ pitch, yaw, 0.f };
+    set_euler((void*)camTr, ang);
     LOGI("aim -> depth %.1f hp %d", bestP->depth, bestP->hp);
 }
 
-// ===================== ТРИГГЕРБОТ =====================
+// ===================== ТРИГГЕРБОТ (bvo через klb) =====================
 static void triggerbot_step() {
     if (!cfg.triggerbot) return;
     ImVec2 center(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f);
@@ -257,8 +339,11 @@ static void triggerbot_step() {
         float d = sqrtf((p.screen.x - center.x)*(p.screen.x - center.x) +
                         (p.screen.y - center.y)*(p.screen.y - center.y));
         if (d > cfg.trigger_fov) continue;
-        usleep(cfg.trigger_delay * 1000);
-        LOGI("trigger -> depth %.1f", p.depth);
+        uintptr_t local = g_local_cxw ? g_local_cxw : p.obj;
+        uintptr_t bvo = find_bvo_for(local);
+        if (!bvo) { LOGI("bvo not found for %p", (void*)local); return; }
+        LOGI("bvo found at %p, shooting", (void*)bvo);
+        trigger_shoot(bvo);
         return;
     }
 }
@@ -390,7 +475,7 @@ static int hook_got_egl() {
             }
         }
         return 0;
-    }, &hc);
+       }, &hc);
     if (hc.found_orig && hc.patched > 0) {
         g_orig_swap = (SwapBuffers_t)hc.found_orig;
         LOGI("eglSwapBuffers hooked in %d modules", hc.patched);
